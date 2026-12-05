@@ -1,28 +1,11 @@
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto'
 import { cookies } from 'next/headers'
-import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 
 const SESSION_COOKIE = 'trustx_session'
 const SESSION_DAYS = 7
 
 export type AuthUser = { id: string; name: string; email: string; role: string }
-
-async function ensureAuthTables() {
-  await db.execute(sql`create extension if not exists pgcrypto`)
-  await db.execute(sql`create table if not exists trustx_auth_users (
-    id uuid primary key default gen_random_uuid(), full_name varchar(160) not null,
-    email varchar(320) not null unique, password_hash text not null,
-    role varchar(30) not null default 'USER', is_active boolean not null default true,
-    created_at timestamptz not null default now(), updated_at timestamptz not null default now()
-  )`)
-  await db.execute(sql`create table if not exists trustx_auth_sessions (
-    id uuid primary key default gen_random_uuid(), user_id uuid not null,
-    token_hash varchar(128) not null unique, expires_at timestamptz not null,
-    created_at timestamptz not null default now()
-  )`)
-  await db.execute(sql`create index if not exists trustx_auth_sessions_token_idx on trustx_auth_sessions(token_hash)`)
-}
 
 function hashPassword(password: string) {
   const salt = randomBytes(16).toString('hex')
@@ -43,7 +26,6 @@ function verifyPassword(password: string, encoded: string) {
 function hashToken(token: string) { return createHash('sha256').update(token).digest('hex') }
 
 export async function registerUser(name: string, email: string, password: string) {
-  await ensureAuthTables()
   const normalizedEmail = email.trim().toLowerCase()
   const existingResult = await db.execute(sql`select id from trustx_auth_users where email = ${normalizedEmail} limit 1`)
   if (existingResult.rows[0]) throw new Error('An account with this email already exists.')
@@ -54,7 +36,6 @@ export async function registerUser(name: string, email: string, password: string
 }
 
 export async function loginUser(email: string, password: string) {
-  await ensureAuthTables()
   const normalizedEmail = email.trim().toLowerCase()
   const result = await db.execute(sql`select id, full_name, email, role, password_hash, is_active
     from trustx_auth_users where email = ${normalizedEmail} limit 1`)
@@ -64,7 +45,6 @@ export async function loginUser(email: string, password: string) {
 }
 
 export async function createSession(user: AuthUser) {
-  await ensureAuthTables()
   const token = randomBytes(32).toString('hex')
   const expires = new Date(Date.now() + SESSION_DAYS * 86400000)
   await db.execute(sql`insert into trustx_auth_sessions (user_id, token_hash, expires_at) values (${user.id}, ${hashToken(token)}, ${expires})`)
@@ -74,7 +54,6 @@ export async function createSession(user: AuthUser) {
 }
 
 export async function getCurrentUser(): Promise<AuthUser | null> {
-  await ensureAuthTables()
   const store = await cookies(); const token = store.get(SESSION_COOKIE)?.value
   if (!token) return null
   const result = await db.execute(sql`select u.id, u.full_name, u.email, u.role from trustx_auth_sessions s
@@ -85,7 +64,6 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
 }
 
 export async function logoutUser() {
-  await ensureAuthTables()
   const store = await cookies(); const token = store.get(SESSION_COOKIE)?.value
   if (token) await db.execute(sql`delete from trustx_auth_sessions where token_hash = ${hashToken(token)}`)
   store.set(SESSION_COOKIE, '', { httpOnly:true, secure:process.env.NODE_ENV === 'production', sameSite:'lax', path:'/', maxAge:0 })
