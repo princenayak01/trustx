@@ -93,9 +93,9 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({success:true,data:{document,screening:updated,analysis,mode:analysisMode},message:'Document screened successfully.'},{status:201,headers:{'Cache-Control':'private, no-store, max-age=0'}})
   } catch (error) {
-    const err=error as {message?:string;code?:string;detail?:string;constraint?:string;cause?:{code?:string;detail?:string;constraint?:string}}
-    const cause=err.cause||{}; const code=err.code||cause.code||'UNKNOWN'; const constraint=err.constraint||cause.constraint; const detail=err.detail||cause.detail; const rawMessage=err.message||'Unable to process document.'
-    console.error('TrustX screening error',{stage,code,message:rawMessage,detail,constraint})
+    const err=error as {message?:string;code?:string;cause?:{code?:string}}
+    const code=err.code||err.cause?.code||'UNKNOWN'
+    console.error('TrustX screening failed',{stage,code})
     if(rawMessage==='Authentication required.') return NextResponse.json({success:false,error:{code:'UNAUTHORIZED',message:rawMessage}},{status:401})
     return NextResponse.json({success:false,error:{code:'SCREENING_FAILED',message:'Unable to process the document. Please try again or contact support.'}},{status:500,headers:{'Cache-Control':'private, no-store, max-age=0'}})
   }
