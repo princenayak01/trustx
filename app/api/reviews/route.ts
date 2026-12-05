@@ -7,6 +7,9 @@ import { requireUser } from '@/lib/auth'
 export async function POST(request: NextRequest) {
   try {
     const reviewer = await requireUser()
+    if (!['ADMIN', 'REVIEWER'].includes(reviewer.role)) {
+      return NextResponse.json({ success:false, error:{ code:'FORBIDDEN', message:'Reviewer permissions required.' } }, { status:403, headers:{ 'Cache-Control':'private, no-store, max-age=0' } })
+    }
     const body = await request.json()
     const screeningId = String(body.screeningId || '')
     const decision = String(body.decision || '').toUpperCase()
@@ -38,7 +41,7 @@ export async function GET() {
       .innerJoin(documents, eq(screenings.documentId, documents.id))
       .where(and(eq(documents.ownerId, user.id), eq(screenings.requestedBy, user.id)))
       .orderBy(desc(reviews.createdAt))
-    return NextResponse.json({ success:true, data:rows.map(row => row.review) })
+    return NextResponse.json({ success:true, data:rows.map(row => row.review) }, { headers:{ 'Cache-Control':'private, no-store, max-age=0' } })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Reviews are temporarily unavailable.'
     const unauthorized = message === 'Authentication required.'
