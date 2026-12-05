@@ -1,5 +1,6 @@
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto'
 import { cookies } from 'next/headers'
+import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 
 const SESSION_COOKIE = 'trustx_session'
