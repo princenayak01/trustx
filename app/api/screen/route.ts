@@ -96,7 +96,7 @@ export async function POST(request: NextRequest) {
     const err=error as {message?:string;code?:string;cause?:{code?:string}}
     const code=err.code||err.cause?.code||'UNKNOWN'
     console.error('TrustX screening failed',{stage,code})
-    if(rawMessage==='Authentication required.') return NextResponse.json({success:false,error:{code:'UNAUTHORIZED',message:rawMessage}},{status:401})
+    if(err.message==='Authentication required.') return NextResponse.json({success:false,error:{code:'UNAUTHORIZED',message:'Authentication required.'}},{status:401,headers:{'Cache-Control':'private, no-store, max-age=0'}})
     return NextResponse.json({success:false,error:{code:'SCREENING_FAILED',message:'Unable to process the document. Please try again or contact support.'}},{status:500,headers:{'Cache-Control':'private, no-store, max-age=0'}})
   }
 }
