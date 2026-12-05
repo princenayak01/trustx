@@ -33,7 +33,7 @@ export default function TrustXV2() {
   async function screenDocument() {
     if (!file) return
     setBusy(true); setResult(null)
-    const form = new FormData(); form.append('file',file); form.append('ownerId','00000000-0000-0000-0000-000000000001'); form.append('documentType','IDENTITY_DOCUMENT')
+    const form = new FormData(); form.append('file',file); form.append('documentType','IDENTITY_DOCUMENT')
     try { const r=await fetch('/api/screen',{method:'POST',body:form}); const data=await r.json(); setResult(data); if(data.success){setSelected(data.data.screening.id);setView('Screening detail');await refreshStats();await refreshHistory()} } catch { setResult({success:false,error:{message:'Network error while screening document.'}}) } finally {setBusy(false)}
   }
 

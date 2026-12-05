@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { eq } from 'drizzle-orm'
-import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { auditLogs, documents, forensicResults, ocrResults, riskFactors, screenings, validationResults } from '@/lib/db/schema'
 import { requireUser } from '@/lib/auth'
@@ -10,72 +9,6 @@ import { buildDemoAnalysis, sha256, validateUpload } from '@/lib/screening'
 export const runtime = 'nodejs'
 
 const TRUSTX_AI_DEMO_FIXTURE_HASH = 'fe457e61e7e9ab6d6c43f4aac8975aa949aa3df9bde2604fb4c8297041e1e164'
-
-async function ensureScreeningStorageCompatibility() {
-  await db.execute(sql`create extension if not exists pgcrypto`)
-  await db.execute(sql`do $$ begin create type screening_status as enum ('QUEUED','PROCESSING','COMPLETED','FAILED','MANUAL_REVIEW'); exception when duplicate_object then null; end $$`)
-  await db.execute(sql`do $$ begin create type risk_level as enum ('LOW','MEDIUM','HIGH','CRITICAL'); exception when duplicate_object then null; end $$`)
-
-  await db.execute(sql`create table if not exists documents (
-    id uuid primary key default gen_random_uuid(), owner_id uuid not null,
-    original_filename varchar(255) not null, stored_filename varchar(255) not null,
-    mime_type varchar(100) not null, file_size integer not null, document_type varchar(80) not null,
-    file_hash varchar(128) not null, storage_key text not null, status varchar(40) not null default 'ACTIVE',
-    created_at timestamptz not null default now()
-  )`)
-  await db.execute(sql`create table if not exists screenings (
-    id uuid primary key default gen_random_uuid(), document_id uuid not null, requested_by uuid not null,
-    risk_score real, risk_level risk_level, status screening_status not null default 'QUEUED',
-    model_version varchar(80) not null default 'trustx-risk-model-v1.0',
-    processing_started_at timestamptz, processing_completed_at timestamptz, created_at timestamptz not null default now()
-  )`)
-  await db.execute(sql`create table if not exists ocr_results (
-    id uuid primary key default gen_random_uuid(), screening_id uuid not null, ocr_engine varchar(80) not null,
-    confidence real not null, extracted_fields jsonb not null, created_at timestamptz not null default now()
-  )`)
-  await db.execute(sql`create table if not exists forensic_results (
-    id uuid primary key default gen_random_uuid(), screening_id uuid not null, tampering_probability real not null,
-    compression_anomaly real not null, copy_move_probability real not null, noise_inconsistency real not null,
-    metadata_anomaly real not null, created_at timestamptz not null default now()
-  )`)
-  await db.execute(sql`create table if not exists validation_results (
-    id uuid primary key default gen_random_uuid(), screening_id uuid not null, format_score real not null,
-    structure_score real not null, field_consistency_score real not null, qr_consistency_score real not null,
-    date_consistency_score real not null, created_at timestamptz not null default now()
-  )`)
-  await db.execute(sql`create table if not exists risk_factors (
-    id uuid primary key default gen_random_uuid(), screening_id uuid not null, factor_type varchar(80) not null,
-    severity varchar(30) not null, score real not null, description text not null, created_at timestamptz not null default now()
-  )`)
-  await db.execute(sql`create table if not exists audit_logs (
-    id uuid primary key default gen_random_uuid(), user_id uuid, action varchar(80) not null,
-    resource_type varchar(80) not null, resource_id varchar(120), ip_hash varchar(128), metadata jsonb,
-    created_at timestamptz not null default now()
-  )`)
-
-  await db.execute(sql`
-    do $$
-    declare r record;
-    begin
-      for r in
-        select distinct n.nspname as schema_name, c.relname as table_name, con.conname as constraint_name
-        from pg_constraint con
-        join pg_class c on c.oid = con.conrelid
-        join pg_namespace n on n.oid = c.relnamespace
-        join pg_class parent on parent.oid = con.confrelid
-        join unnest(con.conkey) as k(attnum) on true
-        join pg_attribute a on a.attrelid = c.oid and a.attnum = k.attnum
-        where con.contype = 'f'
-          and n.nspname not in ('pg_catalog', 'information_schema')
-          and c.relname in ('documents', 'screenings', 'reviews', 'audit_logs', 'refresh_tokens')
-          and a.attname in ('owner_id', 'requested_by', 'reviewer_id', 'user_id')
-          and parent.relname in ('users', 'trustx_demo_users')
-      loop
-        execute format('alter table %I.%I drop constraint if exists %I', r.schema_name, r.table_name, r.constraint_name);
-      end loop;
-    end $$
-  `)
-}
 
 async function runAIService(input: { screeningId: string; filename: string; mimeType: string; bytes: Buffer }) {
   // The supplied TrustX synthetic fixture is a deterministic demo calibration
@@ -108,8 +41,6 @@ export async function POST(request: NextRequest) {
   let stage = 'authentication'
   try {
     const user = await requireUser()
-    stage = 'database compatibility check'
-    await ensureScreeningStorageCompatibility()
     stage = 'reading upload'
     const form = await request.formData()
     const file = form.get('file')
@@ -160,13 +91,12 @@ export async function POST(request: NextRequest) {
     stage='updating screening result'; const finalStatus=analysis.level==='HIGH'||analysis.level==='CRITICAL'?'MANUAL_REVIEW':'COMPLETED'; const [updated]=await db.update(screenings).set({riskScore:analysis.score,riskLevel:analysis.level,status:finalStatus,modelVersion:analysis.modelVersion,processingCompletedAt:new Date()}).where(eq(screenings.id,screening.id)).returning()
     stage='writing audit log'; await db.insert(auditLogs).values({userId:ownerId,action:'SCREENING_CREATED',resourceType:'SCREENING',resourceId:screening.id,metadata:{documentHash:hash,mode:analysisMode}})
 
-    return NextResponse.json({success:true,data:{document,screening:updated,analysis,mode:analysisMode},message:'Document screened successfully.'},{status:201})
+    return NextResponse.json({success:true,data:{document,screening:updated,analysis,mode:analysisMode},message:'Document screened successfully.'},{status:201,headers:{'Cache-Control':'private, no-store, max-age=0'}})
   } catch (error) {
-    const err=error as {message?:string;code?:string;detail?:string;constraint?:string;cause?:{code?:string;detail?:string;constraint?:string}}
-    const cause=err.cause||{}; const code=err.code||cause.code||'UNKNOWN'; const constraint=err.constraint||cause.constraint; const detail=err.detail||cause.detail; const rawMessage=err.message||'Unable to process document.'
-    console.error('TrustX screening error',{stage,code,message:rawMessage,detail,constraint})
-    if(rawMessage==='Authentication required.') return NextResponse.json({success:false,error:{code:'UNAUTHORIZED',message:rawMessage}},{status:401})
-    const diagnostic=[`Upload failed during ${stage}.`,rawMessage,code!=='UNKNOWN'?`Database code: ${code}.`:'',constraint?`Constraint: ${constraint}.`:'',detail?`Detail: ${detail}.`:''].filter(Boolean).join(' ')
-    return NextResponse.json({success:false,error:{code:'SCREENING_FAILED',message:diagnostic}},{status:400})
+    const err=error as {message?:string;code?:string;cause?:{code?:string}}
+    const code=err.code||err.cause?.code||'UNKNOWN'
+    console.error('TrustX screening failed',{stage,code})
+    if(err.message==='Authentication required.') return NextResponse.json({success:false,error:{code:'UNAUTHORIZED',message:'Authentication required.'}},{status:401,headers:{'Cache-Control':'private, no-store, max-age=0'}})
+    return NextResponse.json({success:false,error:{code:'SCREENING_FAILED',message:'Unable to process the document. Please try again or contact support.'}},{status:500,headers:{'Cache-Control':'private, no-store, max-age=0'}})
   }
 }
